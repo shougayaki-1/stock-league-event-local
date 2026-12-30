@@ -224,6 +224,7 @@ URLだけでなく、役割・前提・代表操作・注意点をセットで�
 
 - Purpose: 管理者、景品条件、共通数量ボタン、Help Markdown、ログイン後Help、clientVersion、ecoModeを管理する。
 - Read/Write: `admins`、`settings/system`、`settings/prizes`、参加者の一部状態。
+- 景品条件は整数入力を確定前に検証し、保存完了まで未保存の編集を保持する。別端末から変更された場合は最新の保存済み値と編集中の値を区別し、競合した保存を行わない。確定済み景品の固定とは別の機能であり、開催前に設定する。
 - Danger: 管理者削除/権限変更、全員利益確定、全リセット、clientVersionによる全端末更新。
 - Caution: Help本文は参加者画面に反映される。Markdownに秘密情報、内部URL、管理者用手順を書かない。
 

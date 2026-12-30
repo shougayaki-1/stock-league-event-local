@@ -1,6 +1,6 @@
 {
-  "schemaVersion": "1.0.0",
-  "lastReviewed": "2026-08-04",
+  "schemaVersion": "1.0.1",
+  "lastReviewed": "2026-12-30",
   "application": {
     "name": "Stock League Event Local",
     "repository": "stock-league-event-local",

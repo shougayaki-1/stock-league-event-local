@@ -91,7 +91,7 @@ Callableの短期見積もり。`uid`、`stockId`、`quoteId`、`price`、`issue
 
 ### `settings/prizes`
 
-`grades`配列に景品ランクID、閾値、説明を保存します。閾値とポイントの単位を混同しないようにします。
+`grades`配列に景品ランクID、閾値、説明を保存します。閾値とポイントの単位を混同しないようにします。景品設定画面では検証済みの0以上の整数を文字列で保存し、更新前の値との照合を既存のFirestore保存処理で行います。保存失敗・競合時は編集内容を維持します。
 
 ### `settings/classroom_operation`
 
