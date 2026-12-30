@@ -1,7 +1,8 @@
-import { doc, writeBatch, setDoc } from "firebase/firestore";
+import { doc, writeBatch, runTransaction } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import type { User, Stock, PrizeGrade } from "../types/domain";
 import { useDialog } from "../contexts/DialogContext";
+import { readPrizeDraft, samePrizes } from "../lib/prizeEditor";
 import { chunkArray } from "../lib/arrays";
 import { addExact, mulExact, toExactString, type ExactNumberInput } from "../lib/exactNumber";
 
@@ -68,13 +69,21 @@ export function useSystemActions() {
     }
   };
 
-  const saveSettings = async (editingPrizes: PrizeGrade[]) => {
+  const saveSettings = async (editingPrizes: PrizeGrade[], expected: PrizeGrade[], defaults: PrizeGrade[]) => {
+    const ref = doc(db, "settings", "prizes");
     try {
-      await setDoc(doc(db, "settings", "prizes"), { grades: editingPrizes }, { merge: true });
-      await alert({ title: "保存完了", message: "景品設定を保存しました。全画面に即時反映されます。", variant: "success" });
-    } catch (e) {
-      console.error(e);
-      await alert({ title: "エラー", message: "保存に失敗しました。", variant: "danger" });
+      // Detect an intervening save within the existing authorized settings transaction.
+      await runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ref);
+        const current = snapshot.exists() && Array.isArray(snapshot.data().grades)
+          ? readPrizeDraft(snapshot.data().grades) : readPrizeDraft(defaults);
+        if (!samePrizes(current, expected)) throw new Error("PRIZE_SETTINGS_CHANGED");
+        transaction.set(ref, { grades: editingPrizes }, { merge: true });
+      });
+      return "saved" as const;
+    } catch (error) {
+      return error instanceof Error && error.message === "PRIZE_SETTINGS_CHANGED"
+        ? "conflict" as const : "failed" as const;
     }
   };
 

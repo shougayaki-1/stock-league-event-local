@@ -1,6 +1,6 @@
 // src/pages/admin/SystemSettings.tsx
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { collection, doc, onSnapshot, setDoc, deleteDoc, getDocs } from "firebase/firestore";
 import { db, auth } from "../../lib/firebase";
 import { useStocks } from "../../hooks/useFirebase";
@@ -21,6 +21,7 @@ import { useSystemActions } from "../../hooks/useSystemActions";
 import { getAdminRole, type AdminRole } from "../../services/admin";
 import { compareExact, formatExact, isPositiveIntegerInput, toExactString } from "../../lib/exactNumber";
 import { DEFAULT_INFO_PAGE_MARKDOWN, MarkdownContent } from "../../components/info/infoPageContent";
+import { initialPrizeEditor, isPrizeDirty, isPrizeConflict, readPrizeDraft, receivePrizeSnapshot, finishPrizeSave, validatePrizeDraft } from "../../lib/prizeEditor";
 import { DEFAULT_TRADE_QUANTITY_PRESETS, normalizeTradeQuantityPresets } from "../../lib/appConstants";
 
 const DEFAULT_PRIZES: PrizeGrade[] = [
@@ -29,8 +30,6 @@ const DEFAULT_PRIZES: PrizeGrade[] = [
   { id: "B", threshold: 1000, desc: "うまい棒2本" },
   { id: "C", threshold: 0, desc: "参加賞（飴1個）" }
 ];
-
-const clonePrizes = (prizes: PrizeGrade[]) => JSON.parse(JSON.stringify(prizes)) as PrizeGrade[];
 
 const normalizeConfirmWord = (word: string | null | undefined) => word?.trim().toUpperCase() || "";
 
@@ -181,8 +180,8 @@ export default function SystemSettings() {
     }
   };
 
-  const [originalPrizes, setOriginalPrizes] = useState<PrizeGrade[]>([]);
-  const [editingPrizes, setEditingPrizes] = useState<PrizeGrade[]>([]);
+  const [prizeEditor, setPrizeEditor] = useState(initialPrizeEditor);
+  const prizeSaveLock = useRef(false);
 
   const [currentInitialPoint, setCurrentInitialPoint] = useState("1000");
   const [showInfoPageOnLogin, setShowInfoPageOnLogin] = useState(true);
@@ -203,13 +202,15 @@ export default function SystemSettings() {
   }, []);
 
   useEffect(() => {
-    const unsubPrizes = onSnapshot(doc(db, "settings", "prizes"), (snap) => {
-      const data = clonePrizes(snap.exists() && snap.data().grades ? snap.data().grades : DEFAULT_PRIZES);
-      setOriginalPrizes((prevOriginal) => {
-        setEditingPrizes(prevEditing => JSON.stringify(prevEditing) === JSON.stringify(prevOriginal) || prevEditing.length === 0 ? clonePrizes(data) : prevEditing);
-        return clonePrizes(data);
-      });
-    });
+    const unsubPrizes = onSnapshot(doc(db, "settings", "prizes"), { includeMetadataChanges: true }, (snap) => {
+      if (snap.metadata.hasPendingWrites) return;
+      if (snap.metadata.fromCache) {
+        setPrizeEditor(previous => ({ ...previous, serverReady: false }));
+        return;
+      }
+      const data = snap.exists() && Array.isArray(snap.data().grades) ? snap.data().grades : DEFAULT_PRIZES;
+      setPrizeEditor(previous => receivePrizeSnapshot(previous, data));
+    }, () => setPrizeEditor(previous => ({ ...previous, serverReady: false })));
 
     const unsubSys = onSnapshot(doc(db, "settings", "system"), (snap) => {
       if (snap.exists()) {
@@ -241,28 +242,38 @@ export default function SystemSettings() {
     return () => { unsubPrizes(); unsubSys(); window.clearTimeout(timer); };
   }, [refreshUsers]);
 
-  const hasChanges = JSON.stringify(editingPrizes) !== JSON.stringify(originalPrizes);
+  const hasChanges = isPrizeDirty(prizeEditor) || isPrizeConflict(prizeEditor);
   const hasInfoChanges = editingInfoMarkdown !== originalInfoMarkdown;
+  const prizeConflict = isPrizeConflict(prizeEditor);
 
   const handleReset = () => {
-    setEditingPrizes(JSON.parse(JSON.stringify(originalPrizes)));
+    if (prizeSaveLock.current) return;
+    setPrizeEditor(previous => previous.saved === null ? previous : {
+      ...previous, base: previous.saved, draft: readPrizeDraft(previous.saved), failed: false,
+    });
   };
 
   const handleSave = async () => {
-    const errors = editingPrizes.flatMap((prize, index) => {
-      const label = `景品${index + 1}`;
-      const result: string[] = [];
-      if (!String(prize.id || "").trim()) result.push(`${label}: 賞の名前を入力してください。`);
-      if (!String(prize.desc || "").trim()) result.push(`${label}: 景品内容を入力してください。`);
-      if (!isPositiveIntegerInput(prize.threshold) && toExactString(prize.threshold) !== "0") result.push(`${label}: 閾値は0以上の整数で入力してください。`);
-      return result;
-    });
+    if (prizeSaveLock.current || !hasChanges || prizeEditor.base === null) return;
+    if (!prizeEditor.serverReady || prizeConflict) {
+      await alert({ title: "保存できません", message: prizeConflict ? "別端末で設定が更新されました。編集中の内容を確認し、最新の設定を取り込んでからやり直してください。" : "接続を確認してから再試行してください。編集中の内容は保持されています。", variant: "warning" });
+      return;
+    }
+    const { errors, grades } = validatePrizeDraft(prizeEditor.draft);
     if (errors.length > 0) {
       await alert({ title: "保存できません", message: errors.join("\n"), variant: "warning" });
       return;
     }
-    await saveSettings(editingPrizes);
-    setOriginalPrizes(JSON.parse(JSON.stringify(editingPrizes)));
+    prizeSaveLock.current = true;
+    setPrizeEditor(previous => ({ ...previous, saving: true, failed: false }));
+    const result = await saveSettings(grades, prizeEditor.base, DEFAULT_PRIZES);
+    setPrizeEditor(previous => finishPrizeSave(previous, grades, result === "saved"));
+    prizeSaveLock.current = false;
+    if (result === "saved") {
+      await alert({ title: "保存完了", message: "景品設定を保存しました。", variant: "success" });
+    } else {
+      await alert({ title: "保存失敗", message: result === "conflict" ? "別端末で設定が更新されました。編集中の内容は保持されています。" : "保存を確認できませんでした。編集中の内容は保持されています。接続と保存済み値を確認してください。", variant: "danger" });
+    }
   };
 
   const exportRankingCSV = async () => {
@@ -406,7 +417,7 @@ export default function SystemSettings() {
 
   return (
     <div className="p-4 md:p-8 max-w-[1600px] mx-auto w-full pb-32">
-      <UnsavedBar hasChanges={hasChanges} onSave={handleSave} onReset={handleReset} />
+      <UnsavedBar hasChanges={hasChanges} onSave={handleSave} onReset={handleReset} isSaving={prizeEditor.saving} resetLabel={prizeConflict ? "最新の設定に戻す" : "元に戻す"} />
 
       <div className="mb-8">
         <h2 className="text-2xl font-black text-slate-800 dark:text-white flex items-center gap-2">
@@ -440,8 +451,13 @@ export default function SystemSettings() {
       {activeTab === "prizes" && (
         <div className="font-sans">
           <PrizeSettingsCard
-            editingPrizes={editingPrizes}
-            setEditingPrizes={setEditingPrizes}
+            editingPrizes={prizeEditor.draft}
+            setEditingPrizes={draft => setPrizeEditor(previous => previous.saving ? previous : { ...previous, draft })}
+            isSaving={prizeEditor.saving}
+            isReady={prizeEditor.serverReady && prizeEditor.saved !== null}
+            hasConflict={prizeConflict}
+            failed={prizeEditor.failed}
+            savedPrizes={prizeEditor.saved}
             onSave={handleSave}
             hasChanges={hasChanges}
           />
